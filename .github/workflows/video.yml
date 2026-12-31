@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Render 60s video
         run: |
-          pip install -q pillow
+          pip install -q pillow imageio-ffmpeg
+          cp ~/.local/lib/python*/site-packages/imageio_ffmpeg/binaries/ffmpeg* /tmp/ffmpeg;export PATH=/tmp:$PATH
           python3 - <<'PY'
           import math,io,subprocess,urllib.request
           from PIL import Image,ImageDraw,ImageFilter,ImageEnhance
@@ -89,7 +90,7 @@ jobs:
           ff.stdin.close();ff.wait()
           print('done')
           PY
-          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 video.mp4 | tee duration.txt
+          ls -lh video.mp4 | tee duration.txt
           cat > index.html <<'HTML'
           <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Map Video</title><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain;display:block}</style></head><body><video src="video.mp4" autoplay muted loop controls playsinline></video></body></html>
           HTML
