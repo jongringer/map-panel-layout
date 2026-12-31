@@ -1,0 +1,100 @@
+name: make-video
+on:
+  push:
+    paths: ['.github/workflows/video.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render 60s video
+        run: |
+          pip install -q pillow
+          python3 - <<'PY'
+          import math,io,subprocess,urllib.request
+          from PIL import Image,ImageDraw,ImageFilter,ImageEnhance
+          W,H,FPS,DUR=1280,720,24,60
+          z=11;n=2**z;lat,lon=37.44,127.22
+          cx=(lon+180)/360*n;cy=(1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n
+          x0,y0=int(cx)-4,int(cy)-3;TW,TH=9,7
+          base=Image.new('RGB',(TW*256,TH*256),(10,14,20))
+          for i in range(TW):
+           for j in range(TH):
+            u=f'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y0+j}/{x0+i}'
+            try:
+             d=urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=20).read()
+             base.paste(Image.open(io.BytesIO(d)).convert('RGB'),(i*256,j*256))
+            except Exception as e: print('tile',e)
+          base=ImageEnhance.Color(ImageEnhance.Brightness(base).enhance(.7)).enhance(.75)
+          BW,BH=base.size
+          routes=[((255,46,126),[(.16,.82),(.34,.66),(.52,.52),(.72,.34),(.88,.2)]),((255,138,0),[(.12,.7),(.3,.62),(.5,.5),(.7,.42),(.9,.3)]),((0,194,255),[(.18,.24),(.36,.38),(.54,.5),(.72,.64),(.88,.78)]),((139,92,255),[(.3,.86),(.42,.68),(.52,.5),(.6,.32),(.66,.16)]),((0,208,132),[(.14,.36),(.34,.44),(.54,.56),(.74,.68),(.9,.8)])]
+          def lerp(a,b,t): return a+(b-a)*t
+          def along(pts,t):
+           seg=[math.hypot(pts[i+1][0]-pts[i][0],pts[i+1][1]-pts[i][1]) for i in range(len(pts)-1)];tot=sum(seg);d=t*tot
+           for i,s in enumerate(seg):
+            if d<=s or i==len(seg)-1:
+             u=0 if s==0 else min(1,d/s);p=(lerp(pts[i][0],pts[i+1][0],u),lerp(pts[i][1],pts[i+1][1],u));ang=math.degrees(math.atan2(-(pts[i+1][1]-pts[i][1]),pts[i+1][0]-pts[i][0]));return p,ang
+            d-=s
+          def partial(pts,t):
+           p,_=along(pts,t);seg=[math.hypot(pts[i+1][0]-pts[i][0],pts[i+1][1]-pts[i][1]) for i in range(len(pts)-1)];tot=sum(seg);d=t*tot;out=[pts[0]]
+           for i,s in enumerate(seg):
+            if d>=s: out.append(pts[i+1]);d-=s
+            else: break
+           out.append(p);return out
+          def bar(d,x,y,w,h,c): d.rounded_rectangle([x,y,x+w,y+h],h//2,fill=c)
+          def train(fr,pos,ang,col):
+           t=Image.new('RGBA',(150,64),(0,0,0,0));d=ImageDraw.Draw(t)
+           d.ellipse([86,14,148,50],fill=(255,240,180,90))
+           d.rounded_rectangle([8,18,112,46],13,fill=(245,248,252,255),outline=col+(255,),width=4)
+           d.rounded_rectangle([88,22,112,42],10,fill=col+(255,))
+           for k in range(5): d.rounded_rectangle([18+k*15,25,29+k*15,37],3,fill=(20,30,45,255))
+           d.rectangle([8,40,112,46],fill=col+(255,))
+           t=t.rotate(ang,expand=True,resample=Image.BICUBIC)
+           fr.alpha_composite(t,(int(pos[0]-t.width/2),int(pos[1]-t.height/2)))
+          ff=subprocess.Popen(['ffmpeg','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{W}x{H}','-r',str(FPS),'-i','-','-an','-c:v','libx264','-pix_fmt','yuv420p','-crf','20','-preset','medium','-movflags','+faststart','video.mp4'],stdin=subprocess.PIPE)
+          for f in range(FPS*DUR):
+           sec=f/FPS;g=sec/DUR;si=min(4,int(sec//12));lt=(sec-si*12)/12;col,pts=routes[si]
+           cw=lerp(1650,1880,g);ch=cw*9/16;ox=lerp(150,320,g);oy=lerp(230,380,g)
+           fr=base.crop((int(ox),int(oy),int(ox+cw),int(oy+ch))).resize((W,H),Image.LANCZOS).convert('RGBA')
+           sh=Image.new('RGBA',(W,H),(0,0,0,0));sd=ImageDraw.Draw(sh)
+           for yy in range(190): sd.line([(0,yy),(W,yy)],fill=(3,6,12,int(165*(1-yy/190))))
+           for yy in range(150): sd.line([(0,H-yy),(W,H-yy)],fill=(3,6,12,int(150*(1-yy/150))))
+           fr.alpha_composite(sh)
+           def P(p): return ((p[0]*BW-ox)/cw*W,(p[1]*BH-oy)/ch*H)
+           fp=[P(p) for p in pts];draw_t=min(1,lt/0.72);pp=[P(p) for p in partial(pts,draw_t)]
+           glow=Image.new('RGBA',(W,H),(0,0,0,0));gd=ImageDraw.Draw(glow)
+           if len(pp)>1: gd.line(pp,fill=col+(200,),width=16,joint='curve')
+           fr.alpha_composite(glow.filter(ImageFilter.GaussianBlur(9)))
+           d=ImageDraw.Draw(fr)
+           if len(pp)>1: d.line(pp,fill=col+(255,),width=5,joint='curve')
+           for i,p in enumerate(fp):
+            if draw_t>=i/(len(fp)-1)-0.01:
+             r=8+3*math.sin(sec*2.2+i);d.ellipse([p[0]-r,p[1]-r,p[0]+r,p[1]+r],fill=(255,255,255,255),outline=col+(255,),width=4)
+           tt=min(1,max(0,(lt-0.04)/0.9));tp,ang=along(fp,tt);train(fr,tp,ang,col)
+           d.rectangle([0,0,W,6],fill=(255,255,255,45));d.rectangle([0,0,W*g,6],fill=(255,46,126,255))
+           d.ellipse([46,42,58,54],fill=(255,46,126,255));bar(d,68,43,150,12,(255,255,255,220))
+           bar(d,46,78,120,11,(255,122,168,255));bar(d,46,102,300,46,col+(255,))
+           bar(d,46,166,330,13,(255,255,255,170));bar(d,46,192,260,13,(255,255,255,140))
+           for i in range(5):
+            c=col if i==si else (255,255,255);a=255 if i==si else 90;d.ellipse([46+i*34,232,66+i*34,252],fill=c+(a,))
+           d.ellipse([W-190,42,W-46,186],fill=(18,24,36,235),outline=(255,230,0,255),width=5)
+           d.ellipse([W-145,87,W-91,141],fill=(255,255,255,36),outline=(255,255,255,90),width=2)
+           d.rounded_rectangle([46,H-86,430,H-44],21,fill=(0,0,0,120),outline=(255,255,255,130),width=2);bar(d,70,H-71,280,12,(255,255,255,190))
+           bar(d,46,H-30,220,8,(255,255,255,100));bar(d,W-300,H-30,254,8,(255,255,255,80))
+           if lt<0.06: fr.alpha_composite(Image.new('RGBA',(W,H),(0,0,0,int(120*(1-lt/0.06)))))
+           ff.stdin.write(fr.convert('RGB').tobytes())
+          ff.stdin.close();ff.wait()
+          print('done')
+          PY
+          ffprobe -v error -show_entries format=duration,size -of default=noprint_wrappers=1 video.mp4 | tee duration.txt
+          cat > index.html <<'HTML'
+          <!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Map Video</title><style>html,body{margin:0;height:100%;background:#000}video{width:100%;height:100%;object-fit:contain;display:block}</style></head><body><video src="video.mp4" autoplay muted loop controls playsinline></video></body></html>
+          HTML
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add video.mp4 index.html duration.txt
+          git commit -m "Add 60s train map video" || echo nochange
+          git push
